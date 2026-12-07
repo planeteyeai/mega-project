@@ -3,6 +3,7 @@ import { Coordinate } from '../types';
 import { clearAllApiCaches, createApiCache } from '../utils/apiCache';
 import {
   ADMIN_NAMES_CACHE_VERSION,
+  isMaharashtraDistrict,
   officialDistrictDisplay,
   officialSubdistrictDisplay,
   subdistrictQueryName,
@@ -189,6 +190,7 @@ export const fetchDistricts = async (): Promise<DistrictItem[]> => {
         : (districtsArray as string[]).map((district) => ({ district }));
     return rows
       .map((row) => ({ ...row, district: officialDistrictDisplay(row.district) }))
+      .filter((row) => isMaharashtraDistrict(row.district))
       .sort((a, b) => a.district.localeCompare(b.district));
   } catch (error) {
     if (error instanceof TypeError && error.message.includes('fetch')) {

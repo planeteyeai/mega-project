@@ -743,7 +743,7 @@ const LoginTransitionFlash: React.FC<LoginTransitionFlashProps> = ({
 
   return (
     <div
-      className={`login-flash-overlay fixed inset-0 z-[100000] flex flex-col overflow-y-auto bg-white transition-opacity duration-500 ${
+      className={`login-flash-overlay absolute inset-0 z-[80] flex flex-col overflow-y-auto bg-white transition-opacity duration-500 ${
         phase === 'out' ? 'opacity-0 pointer-events-none' : 'opacity-100'
       }`}
       style={{ backgroundColor: '#ffffff' }}
@@ -752,13 +752,10 @@ const LoginTransitionFlash: React.FC<LoginTransitionFlashProps> = ({
     >
       {phase === 'pick' ? (
         <>
-          {/* Top navbar: title + month on one line */}
-          <header className="sticky top-0 z-20 flex w-full shrink-0 items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 py-3 shadow-sm md:px-6">
+          {/* Month stays here; the app navbar above this page stays visible */}
+          <header className="sticky top-0 z-20 flex w-full shrink-0 items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 py-2.5 md:px-6">
             <div className="min-w-0 text-left">
-              <div className="truncate text-lg font-extrabold tracking-tight text-slate-900 md:text-xl">
-                Nearlive Crop Monitoring
-              </div>
-              <div className="truncate text-xs font-medium text-slate-500 md:text-sm">
+              <div className="truncate text-sm font-semibold text-slate-700 md:text-base">
                 Sugarcane stored districts · {formatPredictAreaMonthLabel(month)}
                 {latestLoading ? ' · loading areas…' : ''}
               </div>

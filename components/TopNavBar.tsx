@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { CloudSun, Droplets, Download, FileSpreadsheet, FileText, Loader2, ArrowLeft, Map, LayoutDashboard, Landmark, Wind, Thermometer, Pencil, LayoutGrid } from 'lucide-react';
 import type { WeatherDailyResponse } from '../services/analysisService';
 
@@ -98,13 +98,35 @@ const TopNavBar: React.FC<TopNavBarProps> = ({
 
   const valueColor = isDarkMode ? 'text-white' : 'text-black';
   const mutedColor = isDarkMode ? 'text-gray-400' : 'text-black/70';
+  const marqueeRef = useRef<HTMLDivElement>(null);
+  const [marqueeOverflows, setMarqueeOverflows] = useState(false);
+
+  useEffect(() => {
+    const el = marqueeRef.current;
+    if (!el || !today) {
+      setMarqueeOverflows(false);
+      return;
+    }
+    const measure = () => {
+      const first = el.querySelector('.weather-marquee-track > span');
+      if (!first) return;
+      setMarqueeOverflows(first.scrollWidth > el.clientWidth + 4);
+    };
+    const frame = requestAnimationFrame(measure);
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => {
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+    };
+  }, [today, locationLabel, weatherLoading, weatherError]);
 
   const renderMarqueePass = (suffix: string) => {
     if (!today) return null;
     return (
       <span
         key={suffix}
-        className={`inline-flex items-center gap-3.5 whitespace-nowrap pr-14 text-sm md:text-base font-medium ${valueColor}`}
+        className={`inline-flex items-center gap-2.5 whitespace-nowrap text-sm font-medium ${marqueeOverflows ? 'pr-14' : ''} ${valueColor}`}
       >
         {locationLabel ? (
           <span className={`text-base md:text-lg font-bold ${valueColor}`}>
@@ -114,15 +136,15 @@ const TopNavBar: React.FC<TopNavBarProps> = ({
         {locationLabel ? <span className={isDarkMode ? 'text-gray-500' : 'text-black/30'}>•</span> : null}
         <span className={mutedColor}>{formatWeatherDay(today.date)}</span>
         <span className={`inline-flex items-center gap-1.5 ${valueColor}`}>
-          <Thermometer size={22} className="text-orange-500 shrink-0" />
+          <Thermometer size={18} className="text-orange-500 shrink-0" />
           {formatNum(today.temp_max)}°/{formatNum(today.temp_min)}°C
         </span>
         <span className={`inline-flex items-center gap-1.5 ${valueColor}`}>
-          <Droplets size={22} className="text-sky-500 shrink-0" />
+          <Droplets size={18} className="text-sky-500 shrink-0" />
           {formatNum(today.rainfall)} mm
         </span>
         <span className={`inline-flex items-center gap-1.5 ${valueColor}`}>
-          <Wind size={22} className="text-emerald-500 shrink-0" />
+          <Wind size={18} className="text-emerald-500 shrink-0" />
           {formatNum(today.wind_max)}
         </span>
       </span>
@@ -131,12 +153,12 @@ const TopNavBar: React.FC<TopNavBarProps> = ({
 
   return (
     <header
-      className={`flex-shrink-0 z-30 grid grid-cols-[minmax(0,1.1fr)_auto_minmax(0,1.4fr)] items-center gap-2 md:gap-3 px-3 md:px-6 h-16 border-b ${
+      className={`relative z-40 grid h-16 w-full flex-shrink-0 grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-3 px-3 md:px-6 border-b ${
         isDarkMode ? 'border-gray-700 bg-gray-900' : 'border-emerald-100 bg-white shadow-sm'
       }`}
     >
       {/* Left — project branding */}
-      <div className="min-w-0 justify-self-start">
+      <div className="min-w-0 justify-self-start overflow-hidden">
         <div className="leading-tight">
           <div className={`text-xl md:text-2xl font-extrabold tracking-tight truncate brand-name-blink ${isDarkMode ? 'text-white' : 'text-emerald-900'}`}>
             <span className={isDarkMode ? 'text-emerald-400' : 'text-emerald-800'}>Nearlive</span>{' '}
@@ -148,9 +170,10 @@ const TopNavBar: React.FC<TopNavBarProps> = ({
         </div>
       </div>
 
-      {/* Center — navigation */}
+      {/* Center — tabs, then weather marquee */}
+      <div className="flex min-w-0 items-center gap-3">
       <nav
-        className={`justify-self-center flex items-center gap-1 p-1 rounded-xl border shrink-0 ${
+        className={`flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl border p-1 ${
           isDarkMode ? 'border-gray-700 bg-gray-800/80' : 'border-emerald-100 bg-emerald-50/60'
         }`}
       >
@@ -187,33 +210,37 @@ const TopNavBar: React.FC<TopNavBarProps> = ({
         </button>
       </nav>
 
-      {/* Right — weather marquee + utilities */}
-      <div className="justify-self-end flex items-center gap-2 md:gap-3 min-w-0 w-full max-w-full">
-        <div className="flex items-center gap-2.5 min-w-0 flex-1 px-1">
+        <div className="flex w-[min(24rem,32vw)] min-w-[12rem] items-center gap-2.5 px-1">
           <CloudSun size={26} className={isDarkMode ? 'text-sky-400 shrink-0' : 'text-sky-600 shrink-0'} />
           <div className="min-w-0 flex-1 overflow-hidden">
             {weatherLoading ? (
-              <div className={`flex items-center gap-1.5 text-sm ${isDarkMode ? 'text-gray-400' : 'text-black'}`}>
+              <div className={`flex items-center gap-1.5 text-sm whitespace-nowrap ${isDarkMode ? 'text-gray-400' : 'text-black'}`}>
                 <Loader2 size={16} className="animate-spin" />
                 Loading weather…
               </div>
             ) : weatherError ? (
               <div className="text-sm text-red-500 truncate">Weather unavailable</div>
             ) : today ? (
-              <div className="weather-marquee">
+              <div
+                ref={marqueeRef}
+                className={`weather-marquee ${marqueeOverflows ? '' : 'is-static'}`}
+              >
                 <div className="weather-marquee-track">
                   {renderMarqueePass('a')}
                   {renderMarqueePass('b')}
                 </div>
               </div>
             ) : (
-              <div className={`text-sm ${isDarkMode ? 'text-gray-500' : 'text-black/60'}`}>
+              <div className={`truncate whitespace-nowrap text-sm ${isDarkMode ? 'text-gray-500' : 'text-black/60'}`}>
                 Select district / subdistrict / village
               </div>
             )}
           </div>
         </div>
+      </div>
 
+      {/* Right — download and draw */}
+      <div className="flex items-center justify-self-end gap-2 md:gap-3">
         <div className="relative shrink-0">
           <button
             type="button"

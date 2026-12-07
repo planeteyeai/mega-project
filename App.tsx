@@ -6629,6 +6629,8 @@ const App: React.FC = () => {
   };
 
   const [districtSplashKey, setDistrictSplashKey] = useState(0);
+  /** Map explore stays on the map even when no district is selected. */
+  const [forceMapView, setForceMapView] = useState(false);
 
   /** Top nav → stored-districts sugarcane splash (stay logged in) */
   const handleBackToDistricts = () => {
@@ -6644,6 +6646,7 @@ const App: React.FC = () => {
     setSplitScreenMode(false);
     setFullscreenAnalysisTrendCard(null);
     setShowGraphFrequencyDropdown(false);
+    setForceMapView(false);
     setDistrictSplashKey((k) => k + 1);
   };
 
@@ -6663,6 +6666,7 @@ const App: React.FC = () => {
   }
 
   const showStoredDistrictSplash =
+    !forceMapView &&
     !selectedDistrict &&
     !drawingEnabled &&
     !showGraphPage &&
@@ -6672,29 +6676,6 @@ const App: React.FC = () => {
 
   return (
     <div className={`flex flex-col h-screen w-full font-sans overflow-hidden relative ${isDarkMode ? 'bg-gray-900 text-gray-100' : 'bg-[#eaf6f0] text-gray-900'} ${!isDarkMode ? 'theme-white' : ''}`}>
-      {showStoredDistrictSplash && (
-        <LoginTransitionFlash
-          key={`district-splash-${districtSplashKey}`}
-          districts={districts}
-          districtsLoading={loading && districts.length === 0}
-          month={getCurrentPredictAreaMonth()}
-          sugarcaneOnly={isSugarcaneOnlyUser(currentUser)}
-          onMonthChange={(m) => {
-            if (/^\d{4}-\d{2}$/.test(m)) {
-              setPredictAreaMonthInput(m);
-              setStatePageMonth(m);
-            }
-          }}
-          onSelectDistrict={(district) => {
-            setSelectedDistrict(district);
-            setSelectedSubdistrict('');
-            setSelectedVillage('');
-          }}
-          onComplete={() => {
-            /* map view is already visible under splash; flash just dismisses */
-          }}
-        />
-      )}
       {/* Bar Graph page - full screen when opened from header icon */}
       {false ? (
         <div className={`flex-1 flex flex-col overflow-auto ${isDarkMode ? 'bg-gray-900' : 'bg-[#eaf6f0]'}`}>
@@ -7265,9 +7246,11 @@ const App: React.FC = () => {
                 : 'map'
         }
         onMapExplore={() => {
+          setForceMapView(true);
           setShowGraphPage(false);
           setShowAnalysisTrendsPage(false);
           setShowStatePage(false);
+          setSplitScreenMode(false);
           setFullscreenAnalysisTrendCard(null);
           setShowGraphFrequencyDropdown(false);
         }}
@@ -7317,6 +7300,29 @@ const App: React.FC = () => {
       />
 
       <div className="relative flex h-full min-h-0 flex-1 overflow-hidden">
+        {showStoredDistrictSplash && (
+          <LoginTransitionFlash
+            key={`district-splash-${districtSplashKey}`}
+            districts={districts}
+            districtsLoading={loading && districts.length === 0}
+            month={getCurrentPredictAreaMonth()}
+            sugarcaneOnly={isSugarcaneOnlyUser(currentUser)}
+            onMonthChange={(m) => {
+              if (/^\d{4}-\d{2}$/.test(m)) {
+                setPredictAreaMonthInput(m);
+                setStatePageMonth(m);
+              }
+            }}
+            onSelectDistrict={(district) => {
+              setSelectedDistrict(district);
+              setSelectedSubdistrict('');
+              setSelectedVillage('');
+            }}
+            onComplete={() => {
+              /* map view is already visible under splash; flash just dismisses */
+            }}
+          />
+        )}
         {/* Slide-out configuration menu (overlay — does not resize main content) */}
         {(() => {
           const isDashboardView = showGraphPage || showAnalysisTrendsPage;

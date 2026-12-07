@@ -93,8 +93,21 @@ html, body {
 .weather-marquee {
   overflow: hidden;
   width: 100%;
-  mask-image: linear-gradient(to right, transparent, #000 8%, #000 92%, transparent);
-  -webkit-mask-image: linear-gradient(to right, transparent, #000 8%, #000 92%, transparent);
+  mask-image: linear-gradient(to right, transparent, #000 16px, #000 calc(100% - 16px), transparent);
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 16px, #000 calc(100% - 16px), transparent);
+}
+
+.weather-marquee.is-static {
+  mask-image: none;
+  -webkit-mask-image: none;
+}
+
+.weather-marquee.is-static .weather-marquee-track {
+  animation: none;
+}
+
+.weather-marquee.is-static .weather-marquee-track > span:last-child {
+  display: none;
 }
 
 .weather-marquee-track {
