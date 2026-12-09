@@ -3004,16 +3004,26 @@ export const fetchBoundaryGeoJSON = async (
   village?: string
 ): Promise<FieldBoundaryPlot[]> => {
   try {
-    const params = new URLSearchParams({ district });
-    if (subdistrict) params.set('subdistrict', subdistrict);
-    if (village) params.set('village', village);
-    const url = `${getBaseUrl()}/fetch-boundaries?${params.toString()}`;
-    const response = await getJsonWithRetry(url);
-    if (!response.ok) return [];
-    const data = await response.json();
     const label = village || subdistrict || district;
-    if (data?.geometry) {
-      return geometryToBoundaryPlots(label, data.geometry);
+    const subQuery = subdistrict
+      ? subdistrictQueryName(subdistrict) || subdistrict
+      : undefined;
+    // Retry renamed districts (Sangli→sangali, Ahilyanagar→ahmadnagar) for older backends.
+    for (const dist of districtNamesForQuery(district)) {
+      const params = new URLSearchParams({ district: dist });
+      if (subQuery) params.set('subdistrict', subQuery);
+      if (village) params.set('village', village);
+      const response = await getJsonWithRetry(
+        `${getBaseUrl()}/fetch-boundaries?${params.toString()}`
+      );
+      if (!response.ok) {
+        if (response.status === 404) continue;
+        return [];
+      }
+      const data = await response.json();
+      if (data?.geometry) {
+        return geometryToBoundaryPlots(label, data.geometry);
+      }
     }
     return [];
   } catch {

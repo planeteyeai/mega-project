@@ -2198,7 +2198,12 @@ const App: React.FC = () => {
       if (!showVillageBoundary) {
         if (cancelled) return;
         if (!outlinePlot) {
-      setAllPlots([]);
+          setAllPlots([]);
+          // Still pan/zoom to the village even when polygon geometry is unavailable.
+          await applyNominatimBounds(
+            `${selectedVillage}, ${selectedSubdistrict}, ${selectedDistrict}, Maharashtra, India`,
+            setPlotBounds
+          );
           return;
         }
         setAllPlots([outlinePlot]);
