@@ -3,6 +3,7 @@ import { Coordinate } from '../types';
 import { clearAllApiCaches, createApiCache } from '../utils/apiCache';
 import {
   ADMIN_NAMES_CACHE_VERSION,
+  districtNamesForQuery,
   officialDistrictDisplay,
   officialSubdistrictDisplay,
   subdistrictQueryName,
@@ -2457,6 +2458,33 @@ function seriesRowsToStored(
   return stored;
 }
 
+function normalizeDashboardIndicesResponse(
+  data: Record<string, unknown>,
+  frequency: DashboardIndicesFrequency
+): DashboardIndicesStoreResponse {
+  const raw = data as {
+    stored?: DashboardIndicesStoredItem[];
+    indices?: Array<Record<string, unknown>>;
+    series?: Array<Record<string, unknown>>;
+  };
+  // Wide `series` format (possibly empty): always materialize `stored` so the UI can render charts / empty state.
+  if (Array.isArray(raw.series) && (!Array.isArray(raw.stored) || raw.stored.length === 0)) {
+    const stored = seriesRowsToStored(raw.series, frequency);
+    return { ...data, stored } as DashboardIndicesStoreResponse;
+  }
+  if (Array.isArray(raw.indices) && !Array.isArray(raw.stored)) {
+    const stored = raw.indices.map((item: Record<string, unknown>) => ({
+      index_name: String(item.index_name ?? item.indexName ?? ''),
+      period_date: String(item.period_date ?? item.periodDate ?? ''),
+      frequency: String(item.frequency ?? frequency),
+      value: Number(item.value ?? 0),
+      created_at: String(item.created_at ?? item.createdAt ?? ''),
+    })) as DashboardIndicesStoredItem[];
+    return { ...data, stored } as DashboardIndicesStoreResponse;
+  }
+  return data as DashboardIndicesStoreResponse;
+}
+
 export const fetchDashboardIndicesStore = async (
   district: string,
   subdistrict: string,
@@ -2464,42 +2492,53 @@ export const fetchDashboardIndicesStore = async (
   village?: string
 ): Promise<DashboardIndicesStoreResponse> => {
   try {
-    const params = new URLSearchParams();
-    params.set('district', district);
-    if (subdistrict) params.set('subdistrict', subdistrict);
-    if (village) params.set('village', village);
-    params.set('frequency', frequency);
-    const url = `${getBaseUrl()}/indices/retrieve-aggregated?${params.toString()}`;
-    const response = await fetch(url, {
-      method: 'GET',
-      headers: { accept: 'application/json' },
-    });
-    if (!response.ok) {
-      throw new Error(`API Error: ${response.status} ${response.statusText}`);
+    const districtCandidates = districtNamesForQuery(district);
+    const subdistrictCandidate = subdistrict
+      ? subdistrictQueryName(subdistrict) || subdistrict
+      : '';
+    let lastEmpty: DashboardIndicesStoreResponse | null = null;
+    let lastError: Error | null = null;
+
+    for (const dist of districtCandidates) {
+      const params = new URLSearchParams();
+      params.set('district', dist);
+      if (subdistrictCandidate) params.set('subdistrict', subdistrictCandidate);
+      if (village) params.set('village', village);
+      params.set('frequency', frequency);
+      // Never send croptype — indices table has no crop_type and the API note confuses empty UI.
+      const url = `${getBaseUrl()}/indices/retrieve-aggregated?${params.toString()}`;
+      try {
+        const response = await fetch(url, {
+          method: 'GET',
+          headers: { accept: 'application/json' },
+        });
+        if (!response.ok) {
+          lastError = new Error(`API Error: ${response.status} ${response.statusText}`);
+          continue;
+        }
+        const data = (await response.json()) as Record<string, unknown>;
+        const normalized = normalizeDashboardIndicesResponse(data, frequency);
+        const storedCount = Array.isArray(normalized.stored) ? normalized.stored.length : 0;
+        const seriesCount = Array.isArray(normalized.series) ? normalized.series.length : 0;
+        const count =
+          typeof normalized.count === 'number' ? normalized.count : Math.max(storedCount, seriesCount);
+        if (count > 0 || storedCount > 0) {
+          // Drop croptype warning noise; it is unrelated to chart emptiness.
+          const { note: _note, croptype_applied: _applied, ...rest } = normalized;
+          return rest as DashboardIndicesStoreResponse;
+        }
+        lastEmpty = normalized;
+      } catch (e) {
+        lastError = e instanceof Error ? e : new Error(String(e));
+      }
     }
-    const data = await response.json();
-    // GET /indices/retrieve-aggregated: long { indices: [...] } or wide { series: [...] } → { stored: [...] }
-    const raw = data as {
-      stored?: DashboardIndicesStoredItem[];
-      indices?: Array<Record<string, unknown>>;
-      series?: Array<Record<string, unknown>>;
-    };
-    // Wide `series` format (possibly empty): always materialize `stored` so the UI can render charts / empty state.
-    if (Array.isArray(raw.series) && (!Array.isArray(raw.stored) || raw.stored.length === 0)) {
-      const stored = seriesRowsToStored(raw.series, frequency);
-      return { ...data, stored } as DashboardIndicesStoreResponse;
+
+    if (lastEmpty) {
+      const { note: _note, croptype_applied: _applied, ...rest } = lastEmpty;
+      return rest as DashboardIndicesStoreResponse;
     }
-    if (Array.isArray(raw.indices) && !Array.isArray(raw.stored)) {
-      const stored = raw.indices.map((item: Record<string, unknown>) => ({
-        index_name: String(item.index_name ?? item.indexName ?? ''),
-        period_date: String(item.period_date ?? item.periodDate ?? ''),
-        frequency: String(item.frequency ?? frequency),
-        value: Number(item.value ?? 0),
-        created_at: String(item.created_at ?? item.createdAt ?? ''),
-      })) as DashboardIndicesStoredItem[];
-      return { ...data, stored } as DashboardIndicesStoreResponse;
-    }
-    return data as DashboardIndicesStoreResponse;
+    if (lastError) throw lastError;
+    return { count: 0, stored: [], series: [] };
   } catch (error) {
     if (error instanceof TypeError && error.message.includes('fetch')) {
       throw new Error(`Network error: Unable to connect to ${getBaseUrl()}/indices/retrieve-aggregated`);

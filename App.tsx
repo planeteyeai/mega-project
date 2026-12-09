@@ -6923,7 +6923,9 @@ const App: React.FC = () => {
                             {typeof idxMeta.count === 'number' ? ` (${idxMeta.count} periods in response)` : ''}.
                           </p>
                         )}
-                        {idxMeta.note ? <p className="mt-1 text-gray-400">{idxMeta.note}</p> : null}
+                        {idxMeta.note && !/crop_type|croptype/i.test(String(idxMeta.note)) ? (
+                          <p className="mt-1 text-gray-400">{idxMeta.note}</p>
+                        ) : null}
                       </div>
                     )}
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5 md:gap-6">
@@ -8525,7 +8527,9 @@ const App: React.FC = () => {
                                   .
                                 </p>
                               )}
-                              {idxMetaFull.note ? <p className="mt-1 text-gray-400">{idxMetaFull.note}</p> : null}
+                              {idxMetaFull.note && !/crop_type|croptype/i.test(String(idxMetaFull.note)) ? (
+                                <p className="mt-1 text-gray-400">{idxMetaFull.note}</p>
+                              ) : null}
                             </div>
                           )}
                           <div className="flex flex-col gap-5 md:gap-6 w-full">

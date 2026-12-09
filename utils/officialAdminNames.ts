@@ -96,6 +96,26 @@ export function officialDistrictDisplay(name: string | null | undefined): string
   return DISTRICT_DISPLAY[norm(raw)] || raw;
 }
 
+/**
+ * District spellings to try against APIs/DB rows that still use legacy names
+ * (e.g. indices stores `ahmadnagar` / `sangali` while UI shows Ahilyanagar / Sangli).
+ * Legacy keys are returned first so stored-data lookups succeed before the rename.
+ */
+export function districtNamesForQuery(name: string | null | undefined): string[] {
+  const raw = String(name || '').trim();
+  if (!raw) return [];
+  const key = norm(raw);
+  const display = DISTRICT_DISPLAY[key] || raw;
+  const displayKey = norm(display);
+  const aliases: string[] = [];
+  for (const [alias, official] of Object.entries(DISTRICT_DISPLAY)) {
+    if (alias === key || alias === displayKey || norm(official) === displayKey) {
+      aliases.push(alias);
+    }
+  }
+  return [...new Set([...aliases, display, raw].filter(Boolean))];
+}
+
 export function officialSubdistrictDisplay(name: string | null | undefined): string {
   const raw = String(name || '').trim();
   if (!raw) return '';
