@@ -446,6 +446,12 @@ export function resolveAnalysisFieldId(
   if (!selectedPlotId) return null;
   const selected = String(selectedPlotId);
   const base = selected.split('::')[0];
+  // plot_id from classwise APIs is often "field_585"
+  const fieldPrefix = /^field_(\d+)$/i.exec(base);
+  if (fieldPrefix) {
+    const n = Number(fieldPrefix[1]);
+    if (Number.isFinite(n) && n > 0) return n;
+  }
   for (const plot of plots) {
     if (!plot) continue;
     const pid = String(plot.id || '');

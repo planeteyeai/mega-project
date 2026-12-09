@@ -29,24 +29,44 @@ const plotIsSelected = (plot: Plot, selectedPlotId: string | null): boolean => {
   );
 };
 
+const isClassOverlayTileKey = (id: string): boolean =>
+  id === 'waterUptakeClass' ||
+  id === 'growthClass' ||
+  id === 'soilClass' ||
+  id === 'pest' ||
+  id.startsWith('wu-') ||
+  id.startsWith('growth-') ||
+  id.startsWith('soil-');
+
 const pickSelectedPlotTileUrl = (
   allPlotsTileUrls: Record<string, string>,
   tileUrl: string | null | undefined,
   plot: Plot | undefined,
   selectedPlotId: string | null
 ): string | null => {
+  // Prefer pie/legend class overlays clicked by the user
+  for (const key of ['growthClass', 'soilClass', 'waterUptakeClass', 'pest']) {
+    if (isGeeXyzUrl(allPlotsTileUrls[key])) return allPlotsTileUrls[key];
+  }
   const keys = [
     selectedPlotId,
     plot?.id,
     plot?.id?.split('::')[0],
     plot?.fieldId,
     plot?.fieldId ? `field_${plot.fieldId}` : null,
+    selectedPlotId ? `field_${String(selectedPlotId).split('::')[0]}` : null,
+    'growth',
+    'water',
+    'soil',
+    'analysis',
   ].filter((k): k is string => !!k);
   for (const key of keys) {
     if (isGeeXyzUrl(allPlotsTileUrls[key])) return allPlotsTileUrls[key];
   }
   for (const [id, url] of Object.entries(allPlotsTileUrls)) {
-    if (id === 'waterUptakeClass' || id.startsWith('wu-')) continue;
+    if (isClassOverlayTileKey(id) && !['growthClass', 'soilClass', 'waterUptakeClass', 'pest'].includes(id)) {
+      continue;
+    }
     if (isGeeXyzUrl(url)) return url;
   }
   return isGeeXyzUrl(tileUrl || null) ? tileUrl! : null;
@@ -372,16 +392,18 @@ const PlotsMap: React.FC<PlotsMapProps> = ({
   const selectedPlot = selectedPlotId
     ? plots.find((p) => plotIsSelected(p, selectedPlotId))
     : undefined;
-  const clipTileToSelectedField = !!(
+  const canClipToSelectedField = !!(
     showSelectedFieldAnalysisTile &&
     selectedPlot &&
     isFieldPlotId(selectedPlot.id) &&
     selectedPlot.boundary &&
     selectedPlot.boundary.length >= 3
   );
-  const selectedFieldTileUrl = clipTileToSelectedField
+  const selectedFieldTileUrl = canClipToSelectedField
     ? pickSelectedPlotTileUrl(allPlotsTileUrls, tileUrl, selectedPlot, selectedPlotId)
     : null;
+  // Only suppress village-wide overlays when we actually have a field tile to clip
+  const clipTileToSelectedField = !!(canClipToSelectedField && selectedFieldTileUrl);
 
   return (
     <div
@@ -466,21 +488,22 @@ const PlotsMap: React.FC<PlotsMapProps> = ({
             if (!url.includes('{z}') || !url.includes('{x}') || !url.includes('{y}')) {
               return null;
             }
-            const isWaterClassOverlay = plotId === 'waterUptakeClass' || plotId.startsWith('wu-');
-            if (clipTileToSelectedField && !isWaterClassOverlay) {
+            const isClassOverlay = isClassOverlayTileKey(plotId);
+            // Field clip mode: ClippedGeeTileLayer already shows the best URL (incl. class overlays)
+            if (clipTileToSelectedField) {
               return null;
             }
             const src = leafletTileUrl(url);
             const classwise = isClasswiseTile(src);
             return (
               <TileLayer
-                key={isWaterClassOverlay ? `tile-water-class-${src.slice(-40)}` : `tile-${plotId}`}
+                key={isClassOverlay ? `tile-class-${plotId}-${src.slice(-40)}` : `tile-${plotId}`}
                 url={src}
                 maxZoom={18}
                 maxNativeZoom={classwise ? 18 : 15}
                 minZoom={0}
-                opacity={isWaterClassOverlay ? 0.78 : 0.6}
-                zIndex={isWaterClassOverlay ? 2500 : 1000}
+                opacity={isClassOverlay ? 0.78 : 0.6}
+                zIndex={isClassOverlay ? 2500 : 1000}
                 updateWhenZooming={false}
                 updateWhenIdle={true}
                 keepBuffer={2}

@@ -3226,26 +3226,37 @@ const App: React.FC = () => {
            isFieldLevelAnalysis &&
            (activeTab === 'growth' || activeTab === 'water' || activeTab === 'soil' || activeTab === 'pest')
          ) {
-           const [growthRes, waterRes, soilRes, pestRes] = await Promise.all([
+           // allSettled: one failing layer (often pest) must not wipe growth/water/soil cards + tiles
+           const settled = await Promise.allSettled([
              fetchGrowthAnalysis1(selectedDistrict, selectedSubdistrict || undefined, selectedVillage || undefined, selectedFieldId),
              fetchWaterUptakeAnalysis(selectedDistrict, selectedSubdistrict || undefined, selectedVillage || undefined, selectedFieldId),
              fetchSoilMoistureAnalysis(selectedDistrict, selectedSubdistrict || undefined, selectedVillage || undefined, selectedFieldId),
              fetchPestDetectionAnalysis(selectedDistrict, selectedSubdistrict || undefined, selectedVillage || undefined, undefined, selectedFieldId),
            ]);
-           const growthTab = buildClasswiseTabSnapshot(growthRes);
-           const waterTab = buildClasswiseTabSnapshot(waterRes);
-           const soilTab = buildClasswiseTabSnapshot(soilRes);
-           setGrowthCurrentData(growthTab);
-           setGrowthStoredSeries(Array.isArray(growthRes.stored) ? growthRes.stored : []);
-           setGrowthStoredError(null);
-           setWaterCurrentSnapshot(waterTab);
-           setWaterData(waterTab as any);
-           setWaterStoredSeries(Array.isArray(waterRes.stored) ? waterRes.stored : []);
-           setSoilData(soilTab as any);
-           setSoilStoredSeries(Array.isArray(soilRes.stored) ? soilRes.stored : []);
+           const growthRes = settled[0].status === 'fulfilled' ? settled[0].value : null;
+           const waterRes = settled[1].status === 'fulfilled' ? settled[1].value : null;
+           const soilRes = settled[2].status === 'fulfilled' ? settled[2].value : null;
+           const pestRes = settled[3].status === 'fulfilled' ? settled[3].value : null;
+           const growthTab = growthRes ? buildClasswiseTabSnapshot(growthRes) : null;
+           const waterTab = waterRes ? buildClasswiseTabSnapshot(waterRes) : null;
+           const soilTab = soilRes ? buildClasswiseTabSnapshot(soilRes) : null;
+           if (growthTab) {
+             setGrowthCurrentData(growthTab);
+             setGrowthStoredSeries(Array.isArray(growthRes?.stored) ? growthRes!.stored : []);
+             setGrowthStoredError(null);
+           }
+           if (waterTab) {
+             setWaterCurrentSnapshot(waterTab);
+             setWaterData(waterTab as any);
+             setWaterStoredSeries(Array.isArray(waterRes?.stored) ? waterRes!.stored : []);
+           }
+           if (soilTab) {
+             setSoilData(soilTab as any);
+             setSoilStoredSeries(Array.isArray(soilRes?.stored) ? soilRes!.stored : []);
+           }
            const pestResponse: any = pestRes;
            let pestSummary: any = null;
-           if (pestResponse.hierarchy && typeof pestResponse.hierarchy === 'object') {
+           if (pestResponse?.hierarchy && typeof pestResponse.hierarchy === 'object') {
              setPestHierarchy({
                plot: pestResponse.plots?.[0]?.properties?.plot_id ?? String(selectedFieldId),
                total_area_ha: pestResponse.total_area_ha ?? pestResponse.plots?.[0]?.properties?.total_area_ha ?? 0,
@@ -3271,19 +3282,40 @@ const App: React.FC = () => {
              if (Array.isArray(pestResponse.stored)) {
                setPestStoredSeries(pestResponse.stored as PestStoredResponse);
              }
+             const pestTile = resolveMapTileUrl(pestResponse.plots?.[0]?.properties?.tile_url);
+             if (pestTile) setPestTileUrl(pestTile);
+           } else if (settled[3].status === 'rejected' && activeTab === 'pest') {
+             setPestHierarchy(null);
+             setPestTileUrl(null);
            }
            setAllPlotsAnalysisData((prev) => ({
-             growth: growthTab as any,
-             water: waterTab as any,
-             soil: soilTab as any,
+             growth: (growthTab as any) ?? prev?.growth ?? null,
+             water: (waterTab as any) ?? prev?.water ?? null,
+             soil: (soilTab as any) ?? prev?.soil ?? null,
              pest: pestSummary ?? prev?.pest ?? null,
              waterSource: prev?.waterSource ?? null,
            }));
-           response =
+           const activeFieldRes =
              activeTab === 'water' ? waterRes
              : activeTab === 'soil' ? soilRes
              : activeTab === 'pest' ? pestRes
              : growthRes;
+           if (!activeFieldRes) {
+             const fail =
+               activeTab === 'water' ? settled[1]
+               : activeTab === 'soil' ? settled[2]
+               : activeTab === 'pest' ? settled[3]
+               : settled[0];
+             const detail =
+               fail.status === 'rejected'
+                 ? (fail.reason instanceof Error ? fail.reason.message : String(fail.reason))
+                 : `${activeTab} analysis unavailable`;
+             // Keep sibling layer cards; only surface error for the active tab.
+             setError(detail);
+             setLoading(false);
+             return;
+           }
+           response = activeFieldRes;
          } else switch (activeTab) {
           case 'growth':
               response = await fetchGrowthAnalysis1(
@@ -3542,8 +3574,13 @@ const App: React.FC = () => {
               if (tileUrl) {
                 const cleanTileUrl = resolveMapTileUrl(tileUrl);
                 if (cleanTileUrl) {
-                  tileUrlsMap[plotId] = cleanTileUrl;
+                  tileUrlsMap[String(plotId)] = cleanTileUrl;
                   tileUrlsMap[activeTab || 'analysis'] = cleanTileUrl;
+                  const apiFieldId = plot.properties?.field_id ?? plot.field_id;
+                  if (apiFieldId != null && String(apiFieldId).trim() !== '') {
+                    tileUrlsMap[String(apiFieldId)] = cleanTileUrl;
+                    tileUrlsMap[`field_${apiFieldId}`] = cleanTileUrl;
+                  }
                   break;
                 }
               }
@@ -3628,13 +3665,24 @@ const App: React.FC = () => {
 
             // Set all tile URLs at once (after collecting them all)
             if (Object.keys(tileUrlsMap).length > 0) {
-              // For field-level growth, also key tile by numeric field_id so map overlay is stable
-              if (isFieldLevelAnalysis && selectedFieldId != null) {
-                const firstUrl = Object.values(tileUrlsMap)[0];
-                if (firstUrl) {
-                  tileUrlsMap[String(selectedFieldId)] = firstUrl;
-                  if (selectedPlotId) tileUrlsMap[String(selectedPlotId)] = firstUrl;
+              // Prefer composite/active-tab URL over per-class keys for field aliases
+              const preferredTile =
+                tileUrlsMap[activeTab || ''] ||
+                tileUrlsMap['analysis'] ||
+                (selectedFieldId != null ? tileUrlsMap[String(selectedFieldId)] : undefined) ||
+                Object.values(tileUrlsMap)[0];
+              // For field-level analysis, key tile by field_id + plot id so clipped overlay resolves
+              if (isFieldLevelAnalysis && selectedFieldId != null && preferredTile) {
+                tileUrlsMap[String(selectedFieldId)] = preferredTile;
+                tileUrlsMap[`field_${selectedFieldId}`] = preferredTile;
+                if (selectedPlotId) {
+                  tileUrlsMap[String(selectedPlotId)] = preferredTile;
+                  tileUrlsMap[String(selectedPlotId).split('::')[0]] = preferredTile;
                 }
+              }
+              if (preferredTile) {
+                setTileUrl(preferredTile);
+                if (activeTab === 'pest') setPestTileUrl(preferredTile);
               }
               setAllPlotsTileUrls(tileUrlsMap);
               // Ensure showTileLayers is true when we have tile URLs
@@ -3711,9 +3759,8 @@ const App: React.FC = () => {
             }
             setAllPlots(mergeOutlineWithFieldPlots(locationBoundary, fieldPlotsForMap));
             setAllPlotsTileUrls({});
-          } else {
-            setAllPlotsTileUrls({});
           }
+          // Field-level: keep existing map polygons/tiles when API omits geometry (coordinates_stripped)
 
           // Extract water_area_hectare for waterSource tab
           if (activeTab === 'waterSource') {
@@ -3767,11 +3814,12 @@ const App: React.FC = () => {
           setError(`Failed to load plots: ${errorMessage}`);
           if (!isFieldLevelAnalysis) {
           setAllPlots(locationBoundary ? [locationBoundary] : []);
+          setAllPlotsAnalysisData(null);
+          setAllPlotsTileUrls({});
           }
+          // Field-level: keep sibling layer cards/tiles already applied; only drop plot lists
           setAvailablePlots([]);
           setTotalPlotsCount(0);
-          setAllPlotsTileUrls({});
-          setAllPlotsAnalysisData(null);
           // Clear water area on error if it was waterSource tab
           if (activeTab === 'waterSource') {
             setWaterAreaHectares(null);
@@ -6442,7 +6490,7 @@ const App: React.FC = () => {
             setRightShowTileLayers(true);
           }
         } else {
-          setAllPlotsTileUrls((prev) => withLstTilePreserved(prev, { pest: pestTile }));
+          setAllPlotsTileUrls((prev) => ({ ...prev, pest: pestTile }));
           setShowTileLayers(true);
         }
       }
@@ -6460,9 +6508,9 @@ const App: React.FC = () => {
     }
     const classTile = resolveMapTileUrl(item.tileUrl);
     if (['growth', 'water', 'soil'].includes(currentTab || '') && classTile) {
+      // Merge class overlay into existing tile map (do not wipe field/composite keys)
       const overlayKey = currentTab === 'water' ? WATER_UPTAKE_CLASS_TILE_KEY : `${currentTab}Class`;
-      const apply = (prev: Record<string, string>) =>
-        withLstTilePreserved(prev, { [overlayKey]: classTile });
+      const apply = (prev: Record<string, string>) => ({ ...prev, [overlayKey]: classTile });
       if (splitScreenMode) {
         if (side === 'left') {
           setLeftAllPlotsTileUrls(apply);
