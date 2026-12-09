@@ -1777,23 +1777,46 @@ export const fetchPestDetectionAnalysis = async (
     if (coordinates && coordinates.length > 0) {
       body = JSON.stringify({ coordinates });
     }
-    const response = await postClasswiseWithDistrictAliases(
+    const buildPestQuery = (dist: string, withField: boolean) => {
+      const params = new URLSearchParams({ district: dist, limit: '100' });
+      if (subQuery) params.set('subdistrict', subQuery);
+      if (village) params.set('village', village);
+      if (withField && fieldId != null && Number.isFinite(fieldId) && fieldId > 0) {
+        params.set('field_id', String(Math.trunc(fieldId)));
+      }
+      return params.toString();
+    };
+    let response = await postClasswiseWithDistrictAliases(
       '/pest-detectionclasswise',
       district,
-      (dist) => {
-        const params = new URLSearchParams({ district: dist, limit: '100' });
-        if (subQuery) params.set('subdistrict', subQuery);
-        if (village) params.set('village', village);
-        if (fieldId != null && Number.isFinite(fieldId) && fieldId > 0) {
-          params.set('field_id', String(Math.trunc(fieldId)));
-        }
-        return params.toString();
-      },
+      (dist) => buildPestQuery(dist, true),
       body
     );
+    // Field-scoped pest often 404s on sparse S1; village-scope still renders hierarchy/tiles.
+    if (
+      !response.ok &&
+      response.status === 404 &&
+      fieldId != null &&
+      Number.isFinite(fieldId) &&
+      fieldId > 0
+    ) {
+      response = await postClasswiseWithDistrictAliases(
+        '/pest-detectionclasswise',
+        district,
+        (dist) => buildPestQuery(dist, false),
+        body
+      );
+    }
 
     if (!response.ok) {
-      throw new Error(`API Error: ${response.status} ${response.statusText}`);
+      let detail = `${response.status} ${response.statusText}`;
+      try {
+        const errBody = await response.json();
+        if (errBody?.detail) detail = String(errBody.detail);
+      } catch {
+        /* ignore */
+      }
+      throw new Error(`Pest detection unavailable: ${detail}`);
     }
 
     const raw: { current?: GrowthClasswiseApiCurrent & { hierarchy?: Record<string, { total_area_ha?: number; percentage?: number; children?: Record<string, unknown>; tile_url?: string }> }; stored?: GrowthClasswiseApiStoredItem[] } = await response.json();

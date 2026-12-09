@@ -157,13 +157,18 @@ const withLstTilePreserved = (
 
 /** Build Leaflet tile URL map from wateruptakeclasswise classwise[] (each class may have tile_url). */
 function waterClasswiseToTileUrlMap(classwise: unknown): Record<string, string> {
+  return classwiseToTileUrlMap(classwise, 'wu');
+}
+
+/** Build Leaflet tile URL map from growth/water/soil classwise[] entries. */
+function classwiseToTileUrlMap(classwise: unknown, prefix: string): Record<string, string> {
   const out: Record<string, string> = {};
   if (!Array.isArray(classwise)) return out;
   classwise.forEach((c: any) => {
     const url = resolveMapTileUrl(c?.tile_url);
     if (!url) return;
     const id = c.class_id != null ? String(c.class_id) : String(c.class_name || 'class').replace(/\s+/g, '-');
-    out[`wu-${id}`] = url;
+    out[`${prefix}-${id}`] = url;
   });
   return out;
 }
@@ -3527,7 +3532,7 @@ const App: React.FC = () => {
             // Collect tile URLs first (before mapping)
             const tileUrlsMap: Record<string, string> = {};
 
-            // First pass: one composite GEE tile only (multiple layers cause GEE 429 rate limits)
+            // First pass: composite classwise XYZ tile (STAC/local tiles, not GEE EE URLs)
             for (let index = 0; index < plotsArray.length; index++) {
               const plot = plotsArray[index];
               const plotId = plot.properties?.plot_id || plot.plot_id ||
@@ -3538,9 +3543,20 @@ const App: React.FC = () => {
                 const cleanTileUrl = resolveMapTileUrl(tileUrl);
                 if (cleanTileUrl) {
                   tileUrlsMap[plotId] = cleanTileUrl;
+                  tileUrlsMap[activeTab || 'analysis'] = cleanTileUrl;
                   break;
                 }
               }
+            }
+            // Also register per-class tiles so legend/card clicks can swap overlays.
+            if (activeTab === 'growth' || activeTab === 'water' || activeTab === 'soil') {
+              Object.assign(
+                tileUrlsMap,
+                classwiseToTileUrlMap(
+                  responseAny.classwise,
+                  activeTab === 'water' ? 'wu' : activeTab
+                )
+              );
             }
 
             // Second pass: Convert plots to map format (only plots with valid coordinates)
