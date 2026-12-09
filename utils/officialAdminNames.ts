@@ -90,65 +90,6 @@ const SUBDISTRICT_DISPLAY: Record<string, string> = {
 /** Cache namespace bump after the LGD rename so stale district lists are dropped. */
 export const ADMIN_NAMES_CACHE_VERSION = 'v7-lgd-rename';
 
-/** Maharashtra districts only (official names plus common API spellings). */
-const MAHARASHTRA_DISTRICTS = new Set(
-  [
-    'Ahilyanagar',
-    'Ahmadnagar',
-    'Ahmednagar',
-    'Akola',
-    'Amravati',
-    'Beed',
-    'Bid',
-    'Bhandara',
-    'Buldhana',
-    'Buldana',
-    'Chandrapur',
-    'Chhatrapati Sambhajinagar',
-    'Aurangabad',
-    'Dharashiv',
-    'Osmanabad',
-    'Dhule',
-    'Gadchiroli',
-    'Gondia',
-    'Gondiya',
-    'Hingoli',
-    'Jalgaon',
-    'Jalna',
-    'Kolhapur',
-    'Latur',
-    'Mumbai',
-    'Mumbai City',
-    'Mumbai Suburban',
-    'Nagpur',
-    'Nanded',
-    'Nandurbar',
-    'Nashik',
-    'Nasik',
-    'Palghar',
-    'Parbhani',
-    'Pune',
-    'Raigad',
-    'Raigarh',
-    'Ratnagiri',
-    'Sangli',
-    'Satara',
-    'Sindhudurg',
-    'Solapur',
-    'Thane',
-    'Wardha',
-    'Washim',
-    'Yavatmal',
-  ].map(norm)
-);
-
-export function isMaharashtraDistrict(name: string | null | undefined): boolean {
-  const raw = norm(name);
-  if (!raw) return false;
-  if (MAHARASHTRA_DISTRICTS.has(raw)) return true;
-  return MAHARASHTRA_DISTRICTS.has(norm(DISTRICT_DISPLAY[raw] || raw));
-}
-
 export function officialDistrictDisplay(name: string | null | undefined): string {
   const raw = String(name || '').trim();
   if (!raw) return '';
