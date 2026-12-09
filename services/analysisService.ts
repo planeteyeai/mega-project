@@ -126,6 +126,32 @@ const postJsonWithRetry = async (
   return response;
 };
 
+/**
+ * POST classwise endpoints while retrying renamed district spellings on 404.
+ * field_boundaries / stored rows often keep legacy names (sangali, ahmadnagar).
+ */
+const postClasswiseWithDistrictAliases = async (
+  path: string,
+  district: string,
+  buildQuery: (districtName: string) => string,
+  body = ''
+): Promise<Response> => {
+  const candidates = districtNamesForQuery(district);
+  const headers = body
+    ? { accept: 'application/json', 'Content-Type': 'application/json' }
+    : { accept: 'application/json' };
+  let last: Response | null = null;
+  for (const dist of candidates) {
+    const url = `${getBaseUrl()}${path}?${buildQuery(dist)}`;
+    const response = await postJsonWithRetry(url, body, headers);
+    last = response;
+    if (response.ok || response.status !== 404) {
+      return response;
+    }
+  }
+  return last as Response;
+};
+
 /** Backend /api-stored/* returns { stored: [...], count: N }. Accept legacy array shapes too. */
 export function unwrapStoredApiResponse<T>(raw: unknown): T[] {
   if (Array.isArray(raw)) return raw as T[];
@@ -162,38 +188,87 @@ export interface DistrictsResponse {
   districts: DistrictItem[] | string[];
 }
 
-// Fetch districts with full data (including geometry)
+/** Admin dropdown lists change rarely — keep memory + localStorage warm for instant UI. */
+const ADMIN_LIST_TTL_MS = 24 * 60 * 60 * 1000;
+const districtsListCache = createApiCache<DistrictItem[]>();
+const subdistrictsListCache = createApiCache<SubdistrictItem[]>();
+const villagesListCache = createApiCache<VillageItem[]>();
+
+function readAdminListCache<T>(key: string): T | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { expiresAt?: number; data?: T };
+    if (!parsed || typeof parsed.expiresAt !== 'number' || parsed.data == null) return null;
+    if (Date.now() > parsed.expiresAt) {
+      window.localStorage.removeItem(key);
+      return null;
+    }
+    return parsed.data;
+  } catch {
+    return null;
+  }
+}
+
+function writeAdminListCache<T>(key: string, data: T, ttlMs: number): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(
+      key,
+      JSON.stringify({ expiresAt: Date.now() + ttlMs, data })
+    );
+  } catch {
+    // Quota / private mode — memory cache still applies.
+  }
+}
+
+async function getOrFetchAdminList<T>(
+  cache: ReturnType<typeof createApiCache<T>>,
+  key: string,
+  fetcher: () => Promise<T>
+): Promise<T> {
+  const fromLs = readAdminListCache<T>(key);
+  if (fromLs != null) {
+    cache.set(key, fromLs, ADMIN_LIST_TTL_MS);
+    // Refresh in background so next open stays fresh without blocking dropdowns.
+    void cache.getOrFetch(`${key}:refresh`, ADMIN_LIST_TTL_MS, async () => {
+      const fresh = await fetcher();
+      cache.set(key, fresh, ADMIN_LIST_TTL_MS);
+      writeAdminListCache(key, fresh, ADMIN_LIST_TTL_MS);
+      return fresh;
+    }).catch(() => {});
+    return fromLs;
+  }
+  const data = await cache.getOrFetch(key, ADMIN_LIST_TTL_MS, fetcher);
+  writeAdminListCache(key, data, ADMIN_LIST_TTL_MS);
+  return data;
+}
+
+// Fetch districts for dropdowns (name-only list endpoint + cache).
+// Map outlines still load via fetch-boundaries when a district is selected.
 export const fetchDistricts = async (): Promise<DistrictItem[]> => {
   try {
-    clearAllApiCaches();
-    const url = `${getBaseUrl()}/districts`;
-    const response = await fetch(url, {
-      method: 'GET',
-      headers: {
-        'accept': 'application/json',
-        'cache-control': 'no-cache',
-      },
-      cache: 'no-store',
+    const cacheKey = `districts:list:${ADMIN_NAMES_CACHE_VERSION}`;
+    return await getOrFetchAdminList(districtsListCache, cacheKey, async () => {
+      const response = await getJsonWithRetry(`${getBaseUrl()}/districts/list`);
+      if (!response.ok) {
+        throw new Error(`API Error: ${response.status} ${response.statusText}`);
+      }
+      const data = (await response.json()) as { districts?: Array<string | DistrictItem> };
+      const districtsArray = data.districts || [];
+      const rows =
+        districtsArray.length > 0 && typeof districtsArray[0] === 'object'
+          ? (districtsArray as DistrictItem[])
+          : (districtsArray as string[]).map((district) => ({ district }));
+      return rows
+        .map((row) => ({ district: officialDistrictDisplay(row.district) }))
+        .filter((row) => row.district)
+        .sort((a, b) => a.district.localeCompare(b.district));
     });
-
-    if (!response.ok) {
-      throw new Error(`API Error: ${response.status} ${response.statusText}`);
-    }
-
-    const data: DistrictsResponse = await response.json();
-    const districtsArray = data.districts || [];
-
-    // Handle both formats: array of strings or array of objects
-    const rows =
-      districtsArray.length > 0 && typeof districtsArray[0] === 'object'
-        ? (districtsArray as DistrictItem[])
-        : (districtsArray as string[]).map((district) => ({ district }));
-    return rows
-      .map((row) => ({ ...row, district: officialDistrictDisplay(row.district) }))
-      .sort((a, b) => a.district.localeCompare(b.district));
   } catch (error) {
     if (error instanceof TypeError && error.message.includes('fetch')) {
-      throw new Error(`Network error: Unable to connect to ${getBaseUrl()}/districts`);
+      throw new Error(`Network error: Unable to connect to ${getBaseUrl()}/districts/list`);
     }
     throw error;
   }
@@ -215,41 +290,44 @@ export interface SubdistrictsResponse {
 
 export const fetchSubdistricts = async (district: string): Promise<SubdistrictItem[]> => {
   try {
-    const response = await fetch(
-      `${getBaseUrl()}/subdistricts?district=${encodeURIComponent(officialDistrictDisplay(district))}`,
-      {
-        method: 'GET',
-        headers: {
-          accept: 'application/json',
-          'cache-control': 'no-cache',
-        },
-        cache: 'no-store',
+    const dist = officialDistrictDisplay(district) || district;
+    const cacheKey = `subdistricts:list:${ADMIN_NAMES_CACHE_VERSION}:${dist.trim().toLowerCase()}`;
+    return await getOrFetchAdminList(subdistrictsListCache, cacheKey, async () => {
+      // Prefer alias order so legacy DB spellings resolve on older backends.
+      let lastError: Error | null = null;
+      for (const candidate of districtNamesForQuery(dist)) {
+        const response = await getJsonWithRetry(
+          `${getBaseUrl()}/subdistricts/list?district=${encodeURIComponent(candidate)}`
+        );
+        if (!response.ok) {
+          lastError = new Error(`API Error: ${response.status} ${response.statusText}`);
+          if (response.status === 404) continue;
+          throw lastError;
+        }
+        const data = (await response.json()) as {
+          subdistricts?: Array<string | SubdistrictItem>;
+        };
+        const raw = data.subdistricts || [];
+        const rows = raw
+          .map((item) =>
+            typeof item === 'string'
+              ? { subdistrict: item.trim() }
+              : { subdistrict: String(item.subdistrict || '').trim() }
+          )
+          .filter((item) => item.subdistrict)
+          .sort((a, b) =>
+            officialSubdistrictDisplay(a.subdistrict).localeCompare(
+              officialSubdistrictDisplay(b.subdistrict)
+            )
+          );
+        if (rows.length > 0 || candidate === dist) return rows;
       }
-    );
-
-    if (!response.ok) {
-      throw new Error(`API Error: ${response.status} ${response.statusText}`);
-    }
-
-    const data: SubdistrictsResponse = await response.json();
-    const subdistrictsArray = data.subdistricts || [];
-
-    // Keep API/DB subdistrict as the value used for /villages and analysis.
-    // Display rename (e.g. Nagar → Ahilyanagar) is applied only in option labels.
-    return subdistrictsArray
-      .map((item) => ({
-        subdistrict: String(item.subdistrict || '').trim(),
-        geometry: item.geometry,
-      }))
-      .filter((item) => item.subdistrict)
-      .sort((a, b) =>
-        officialSubdistrictDisplay(a.subdistrict).localeCompare(
-          officialSubdistrictDisplay(b.subdistrict)
-        )
-      );
+      if (lastError) throw lastError;
+      return [];
+    });
   } catch (error) {
     if (error instanceof TypeError && error.message.includes('fetch')) {
-      throw new Error(`Network error: Unable to connect to ${getBaseUrl()}/subdistricts`);
+      throw new Error(`Network error: Unable to connect to ${getBaseUrl()}/subdistricts/list`);
     }
     throw error;
   }
@@ -300,35 +378,44 @@ export const parseVillageBoundaryCoordinates = (village: VillageItem): Coordinat
   return [];
 };
 
-export const fetchVillages = async (subdistrict: string): Promise<VillageItem[]> => {
+export const fetchVillages = async (
+  subdistrict: string,
+  district?: string
+): Promise<VillageItem[]> => {
   try {
-    const queryName = subdistrictQueryName(subdistrict);
-    const response = await fetch(`${getBaseUrl()}/villages?subdistrict=${encodeURIComponent(queryName)}`, {
-      method: 'GET',
-      headers: {
-        'accept': 'application/json'
+    const queryName = subdistrictQueryName(subdistrict) || subdistrict;
+    const distKey = (district || '').trim().toLowerCase();
+    const cacheKey = `villages:list:${ADMIN_NAMES_CACHE_VERSION}:${distKey}:${queryName.trim().toLowerCase()}`;
+    return await getOrFetchAdminList(villagesListCache, cacheKey, async () => {
+      const params = new URLSearchParams({ subdistrict: queryName });
+      if (district?.trim()) {
+        // Prefer a DB-friendly spelling first for older backends.
+        params.set('district', districtNamesForQuery(district)[0] || district);
       }
+      const response = await getJsonWithRetry(
+        `${getBaseUrl()}/villages/list?${params.toString()}`
+      );
+      if (!response.ok) {
+        throw new Error(`API Error: ${response.status} ${response.statusText}`);
+      }
+      const data = (await response.json()) as VillagesResponse | { villages?: Array<string | VillageItem> } | VillageItem[];
+      const raw = Array.isArray(data)
+        ? data
+        : Array.isArray((data as VillagesResponse).villages)
+          ? (data as VillagesResponse).villages
+          : [];
+      return raw
+        .map((item) =>
+          typeof item === 'string'
+            ? { village: item.trim() }
+            : { village: String(item.village || '').trim() }
+        )
+        .filter((item) => item.village)
+        .sort((a, b) => a.village.localeCompare(b.village));
     });
-
-    if (!response.ok) {
-      throw new Error(`API Error: ${response.status} ${response.statusText}`);
-    }
-
-    const data: VillagesResponse | VillageItem[] = await response.json();
-    const villagesArray = Array.isArray(data) ? data : (data.villages || []);
-
-    return villagesArray
-      .filter((item) => item.village && item.village.trim())
-      .map((item) => ({
-        village: item.village,
-        geom_type: item.geom_type,
-        coordinates: item.coordinates,
-        geometry: item.geometry
-      }))
-      .sort((a, b) => a.village.localeCompare(b.village));
   } catch (error) {
     if (error instanceof TypeError && error.message.includes('fetch')) {
-      throw new Error(`Network error: Unable to connect to ${getBaseUrl()}/villages`);
+      throw new Error(`Network error: Unable to connect to ${getBaseUrl()}/villages/list`);
     }
     throw error;
   }
@@ -1472,18 +1559,20 @@ export const fetchGrowthAnalysis1 = async (
   fieldId?: number | null
 ): Promise<GrowthAnalysisWithStoredResponse> => {
   try {
-    let url = `${getBaseUrl()}/analyze_Growthclasswise?district=${encodeURIComponent(district)}`;
-    if (subdistrict) {
-      url += `&subdistrict=${encodeURIComponent(subdistrict)}`;
-    }
-    if (village) {
-      url += `&village=${encodeURIComponent(village)}`;
-    }
-    if (fieldId != null && Number.isFinite(fieldId) && fieldId > 0) {
-      url += `&field_id=${encodeURIComponent(String(Math.trunc(fieldId)))}`;
-    }
-
-    const response = await postJsonWithRetry(url);
+    const subQuery = subdistrict ? subdistrictQueryName(subdistrict) || subdistrict : '';
+    const response = await postClasswiseWithDistrictAliases(
+      '/analyze_Growthclasswise',
+      district,
+      (dist) => {
+        const params = new URLSearchParams({ district: dist });
+        if (subQuery) params.set('subdistrict', subQuery);
+        if (village) params.set('village', village);
+        if (fieldId != null && Number.isFinite(fieldId) && fieldId > 0) {
+          params.set('field_id', String(Math.trunc(fieldId)));
+        }
+        return params.toString();
+      }
+    );
 
     if (!response.ok) {
       throw new Error(`API Error: ${response.status} ${response.statusText}`);
@@ -1542,18 +1631,20 @@ export const fetchWaterUptakeAnalysis = async (
   fieldId?: number | null
 ): Promise<GrowthAnalysisWithStoredResponse> => {
   try {
-    let url = `${getBaseUrl()}/wateruptakeclasswise?district=${encodeURIComponent(district)}`;
-    if (subdistrict) {
-      url += `&subdistrict=${encodeURIComponent(subdistrict)}`;
-    }
-    if (village) {
-      url += `&village=${encodeURIComponent(village)}`;
-    }
-    if (fieldId != null && Number.isFinite(fieldId) && fieldId > 0) {
-      url += `&field_id=${encodeURIComponent(String(Math.trunc(fieldId)))}`;
-    }
-
-    const response = await postJsonWithRetry(url);
+    const subQuery = subdistrict ? subdistrictQueryName(subdistrict) || subdistrict : '';
+    const response = await postClasswiseWithDistrictAliases(
+      '/wateruptakeclasswise',
+      district,
+      (dist) => {
+        const params = new URLSearchParams({ district: dist });
+        if (subQuery) params.set('subdistrict', subQuery);
+        if (village) params.set('village', village);
+        if (fieldId != null && Number.isFinite(fieldId) && fieldId > 0) {
+          params.set('field_id', String(Math.trunc(fieldId)));
+        }
+        return params.toString();
+      }
+    );
 
     if (!response.ok) {
       throw new Error(`API Error: ${response.status} ${response.statusText}`);
@@ -1610,18 +1701,20 @@ export const fetchSoilMoistureAnalysis = async (
   fieldId?: number | null
 ): Promise<GrowthAnalysisWithStoredResponse> => {
   try {
-    let url = `${getBaseUrl()}/SoilMoistureclasswise?district=${encodeURIComponent(district)}`;
-    if (subdistrict) {
-      url += `&subdistrict=${encodeURIComponent(subdistrict)}`;
-    }
-    if (village) {
-      url += `&village=${encodeURIComponent(village)}`;
-    }
-    if (fieldId != null && Number.isFinite(fieldId) && fieldId > 0) {
-      url += `&field_id=${encodeURIComponent(String(Math.trunc(fieldId)))}`;
-    }
-
-    const response = await postJsonWithRetry(url);
+    const subQuery = subdistrict ? subdistrictQueryName(subdistrict) || subdistrict : '';
+    const response = await postClasswiseWithDistrictAliases(
+      '/SoilMoistureclasswise',
+      district,
+      (dist) => {
+        const params = new URLSearchParams({ district: dist });
+        if (subQuery) params.set('subdistrict', subQuery);
+        if (village) params.set('village', village);
+        if (fieldId != null && Number.isFinite(fieldId) && fieldId > 0) {
+          params.set('field_id', String(Math.trunc(fieldId)));
+        }
+        return params.toString();
+      }
+    );
 
     if (!response.ok) {
       throw new Error(`API Error: ${response.status} ${response.statusText}`);
@@ -1679,30 +1772,24 @@ export const fetchPestDetectionAnalysis = async (
   fieldId?: number | null
 ): Promise<GrowthAnalysisWithStoredResponse & { hierarchy?: Record<string, { total_area_ha?: number; percentage?: number; children?: Record<string, unknown>; tile_url?: string }>; total_area_ha?: number }> => {
   try {
-    let url = `${getBaseUrl()}/pest-detectionclasswise?district=${encodeURIComponent(district)}`;
-    if (subdistrict) {
-      url += `&subdistrict=${encodeURIComponent(subdistrict)}`;
-    }
-    if (village) {
-      url += `&village=${encodeURIComponent(village)}`;
-    }
-    if (fieldId != null && Number.isFinite(fieldId) && fieldId > 0) {
-      url += `&field_id=${encodeURIComponent(String(Math.trunc(fieldId)))}`;
-    }
-    // Request all stored results for time series (backend may support limit; default might return only a few)
-    url += '&limit=100';
-
+    const subQuery = subdistrict ? subdistrictQueryName(subdistrict) || subdistrict : '';
     let body = '';
     if (coordinates && coordinates.length > 0) {
       body = JSON.stringify({ coordinates });
     }
-
-    const response = await postJsonWithRetry(
-      url,
-      body,
+    const response = await postClasswiseWithDistrictAliases(
+      '/pest-detectionclasswise',
+      district,
+      (dist) => {
+        const params = new URLSearchParams({ district: dist, limit: '100' });
+        if (subQuery) params.set('subdistrict', subQuery);
+        if (village) params.set('village', village);
+        if (fieldId != null && Number.isFinite(fieldId) && fieldId > 0) {
+          params.set('field_id', String(Math.trunc(fieldId)));
+        }
+        return params.toString();
+      },
       body
-        ? { accept: 'application/json', 'Content-Type': 'application/json' }
-        : { accept: 'application/json' }
     );
 
     if (!response.ok) {

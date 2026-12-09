@@ -275,7 +275,7 @@ const fetchAnalysisLocationBoundary = async (
   if (village && subdistrict) {
     let list = villageList;
     try {
-      list = await fetchVillages(subdistrict);
+      list = await fetchVillages(subdistrict, district);
       onVillagesLoaded?.(list);
     } catch {
       /* use cached list */
@@ -1935,7 +1935,7 @@ const App: React.FC = () => {
           setError(null);
 
           // Use API for all subdistricts (including Palus)
-          const data = await fetchVillages(selectedSubdistrict);
+          const data = await fetchVillages(selectedSubdistrict, selectedDistrict);
           if (Array.isArray(data)) {
             setVillages(data);
           } else {
@@ -3022,7 +3022,7 @@ const App: React.FC = () => {
         try {
           setLeftLoading(true);
           setLeftError(null);
-          const data = await fetchVillages(leftSelectedSubdistrict);
+          const data = await fetchVillages(leftSelectedSubdistrict, leftSelectedDistrict);
           if (Array.isArray(data)) {
             setLeftVillages(data);
           } else {
@@ -3108,7 +3108,7 @@ const App: React.FC = () => {
         try {
           setRightLoading(true);
           setRightError(null);
-          const data = await fetchVillages(rightSelectedSubdistrict);
+          const data = await fetchVillages(rightSelectedSubdistrict, rightSelectedDistrict);
           if (Array.isArray(data)) {
             setRightVillages(data);
           } else {
